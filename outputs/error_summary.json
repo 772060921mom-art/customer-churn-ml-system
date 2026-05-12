@@ -1,0 +1,33 @@
+{
+  "total_test_records": 1409,
+  "total_errors": 369,
+  "error_rate": 0.2619,
+  "false_positives": 288,
+  "false_negatives": 81,
+  "false_negative_rate_among_actual_churners": 0.2166,
+  "false_positive_rate_among_actual_non_churners": 0.2783,
+  "average_probability_for_errors": 0.6188,
+  "average_confidence_for_errors": 0.69,
+  "error_type_breakdown": [
+    {
+      "error_type": "TP",
+      "count": 293,
+      "percentage": 20.79
+    },
+    {
+      "error_type": "TN",
+      "count": 747,
+      "percentage": 53.02
+    },
+    {
+      "error_type": "FP",
+      "count": 288,
+      "percentage": 20.44
+    },
+    {
+      "error_type": "FN",
+      "count": 81,
+      "percentage": 5.75
+    }
+  ]
+}

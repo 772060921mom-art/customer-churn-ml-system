@@ -1,0 +1,3 @@
+SeniorCitizen,records,actual_churners,predicted_churners,errors,avg_churn_probability,TP,TN,FP,FN,error_rate,false_negative_rate,false_positive_rate
+1,222,98,153,69,0.6011,91,62,62,7,0.3108,0.0714,0.5
+0,1187,276,428,300,0.3811,202,685,226,74,0.2527,0.2681,0.2481

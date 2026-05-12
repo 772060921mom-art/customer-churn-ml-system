@@ -1,0 +1,5 @@
+tenure_group,records,actual_churners,predicted_churners,errors,avg_churn_probability,TP,TN,FP,FN,error_rate,false_negative_rate,false_positive_rate
+13-24,206,60,128,78,0.54,55,73,73,5,0.3786,0.0833,0.5
+0-12,449,215,308,163,0.6355,180,106,128,35,0.363,0.1628,0.547
+25-48,304,64,104,80,0.3704,44,180,60,20,0.2632,0.3125,0.25
+49-72,450,35,41,48,0.1703,14,388,27,21,0.1067,0.6,0.0651

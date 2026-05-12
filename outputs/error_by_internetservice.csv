@@ -1,0 +1,4 @@
+InternetService,records,actual_churners,predicted_churners,errors,avg_churn_probability,TP,TN,FP,FN,error_rate,false_negative_rate,false_positive_rate
+Fiber optic,613,252,425,221,0.6157,228,164,197,24,0.3605,0.0952,0.5457
+DSL,484,97,154,121,0.3319,65,298,89,32,0.25,0.3299,0.23
+No,312,25,2,27,0.1532,0,285,2,25,0.0865,1.0,0.007

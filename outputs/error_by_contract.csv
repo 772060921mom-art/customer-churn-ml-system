@@ -1,0 +1,4 @@
+Contract,records,actual_churners,predicted_churners,errors,avg_churn_probability,TP,TN,FP,FN,error_rate,false_negative_rate,false_positive_rate
+Month-to-month,773,329,554,313,0.6314,285,175,269,44,0.4049,0.1337,0.6059
+One year,300,36,27,47,0.2409,8,245,19,28,0.1567,0.7778,0.072
+Two year,336,9,0,9,0.0759,0,327,0,9,0.0268,1.0,0.0
