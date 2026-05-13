@@ -6,7 +6,7 @@
   "target": "Churn encoded as 1 for Yes and 0 for No.",
   "test_size": 0.2,
   "random_state": 42,
-  "trained_at_utc": "2026-05-12T23:26:01.655923+00:00",
+  "trained_at_utc": "2026-05-13T10:57:27.023932+00:00",
   "metrics": {
     "accuracy": 0.7381121362668559,
     "precision": 0.504302925989673,
