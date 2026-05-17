@@ -7,7 +7,13 @@
   "false_negative_rate_among_actual_churners": 0.2166,
   "false_positive_rate_among_actual_non_churners": 0.2783,
   "average_probability_for_errors": 0.6188,
+  "average_probability_for_false_positives": 0.6978,
+  "average_probability_for_false_negatives": 0.3378,
   "average_confidence_for_errors": 0.69,
+  "average_confidence_for_false_positives": 0.6978,
+  "average_confidence_for_false_negatives": 0.6622,
+  "high_confidence_threshold": 0.7,
+  "minimum_segment_records": 30,
   "error_type_breakdown": [
     {
       "error_type": "TP",

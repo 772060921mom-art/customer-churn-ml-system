@@ -11,6 +11,7 @@ high-confidence mistakes, and segment-level error patterns.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Iterable
 
@@ -25,8 +26,10 @@ ERROR_ANALYSIS_PATH = OUTPUTS_DIR / "error_analysis.csv"
 ERROR_SUMMARY_PATH = OUTPUTS_DIR / "error_summary.json"
 HIGH_CONFIDENCE_ERRORS_PATH = OUTPUTS_DIR / "high_confidence_errors.csv"
 
-
 ERROR_TYPE_ORDER = ["TP", "TN", "FP", "FN"]
+TENURE_GROUP_ORDER = ["0-12", "13-24", "25-48", "49+"]
+HIGH_CONFIDENCE_THRESHOLD = 0.70
+MIN_SEGMENT_RECORDS = 30
 
 
 def load_predictions(path: Path = PREDICTIONS_PATH) -> pd.DataFrame:
@@ -64,54 +67,119 @@ def add_error_features(df: pd.DataFrame) -> pd.DataFrame:
 
     if "tenure" in result.columns:
         result["tenure_group"] = pd.cut(
-            result["tenure"],
-            bins=[-0.1, 12, 24, 48, 72],
-            labels=["0-12", "13-24", "25-48", "49-72"],
+            pd.to_numeric(result["tenure"], errors="coerce"),
+            bins=[-0.1, 12, 24, 48, float("inf")],
+            labels=TENURE_GROUP_ORDER,
             include_lowest=True,
         ).astype("object")
 
     if "MonthlyCharges" in result.columns:
-        result["monthly_charges_group"] = _safe_qcut(result["MonthlyCharges"], prefix="Q")
+        result["monthly_charges_group"] = _safe_qcut(
+            result["MonthlyCharges"],
+            prefix="Q",
+        )
 
     if "TotalCharges" in result.columns:
-        result["total_charges_group"] = _safe_qcut(result["TotalCharges"], prefix="Q")
+        result["total_charges_group"] = _safe_qcut(
+            result["TotalCharges"],
+            prefix="Q",
+        )
 
     return result
 
 
-def _classify_error(row: pd.Series) -> str:
-    actual = int(row["actual_churn"])
-    predicted = int(row["predicted_churn"])
-    if actual == 1 and predicted == 1:
+def classify_prediction_error(actual: object, predicted: object) -> str:
+    """Classify one binary prediction as TP, TN, FP, or FN.
+
+    This helper is intentionally public so the same logic can be reused by
+    `train.py` when creating `predictions_test.csv`, instead of duplicating the
+    TP/TN/FP/FN rules in multiple files.
+    """
+    actual_binary = _as_binary(actual, "actual_churn")
+    predicted_binary = _as_binary(predicted, "predicted_churn")
+
+    if actual_binary == 1 and predicted_binary == 1:
         return "TP"
-    if actual == 0 and predicted == 0:
+    if actual_binary == 0 and predicted_binary == 0:
         return "TN"
-    if actual == 0 and predicted == 1:
+    if actual_binary == 0 and predicted_binary == 1:
         return "FP"
     return "FN"
 
 
+def _classify_error(row: pd.Series) -> str:
+    return classify_prediction_error(row["actual_churn"], row["predicted_churn"])
+
+
 def _prediction_confidence(row: pd.Series) -> float:
     probability = float(row["churn_probability"])
-    predicted = int(row["predicted_churn"])
+    if not 0 <= probability <= 1:
+        raise ValueError(f"churn_probability must be between 0 and 1, got {probability}")
+
+    predicted = _as_binary(row["predicted_churn"], "predicted_churn")
     return probability if predicted == 1 else 1 - probability
 
 
+def _as_binary(value: object, field_name: str) -> int:
+    """Convert a value to binary 0/1 and reject anything else."""
+    if pd.isna(value):
+        raise ValueError(f"{field_name} must be 0 or 1, got missing value")
+
+    try:
+        numeric_value = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field_name} must be 0 or 1, got {value!r}") from exc
+
+    if numeric_value not in {0.0, 1.0}:
+        raise ValueError(f"{field_name} must be 0 or 1, got {value!r}")
+
+    return int(numeric_value)
+
+
 def _safe_qcut(series: pd.Series, prefix: str = "Q", q: int = 4) -> pd.Series:
-    """Quantile-bin a series without failing on duplicate edges."""
+    """Quantile-bin a series with readable labels and safe failure behavior."""
     clean = pd.to_numeric(series, errors="coerce")
+
+    if clean.dropna().nunique() < 2:
+        return pd.Series([pd.NA] * len(series), index=series.index, dtype="object")
+
     try:
         binned = pd.qcut(clean, q=q, duplicates="drop")
-        return binned.astype(str).replace("nan", pd.NA)
     except ValueError:
         return pd.Series([pd.NA] * len(series), index=series.index, dtype="object")
+
+    categories = list(binned.cat.categories)
+    labels = [
+        _format_quantile_label(index=i, interval=interval, total=len(categories), prefix=prefix)
+        for i, interval in enumerate(categories, start=1)
+    ]
+
+    return binned.cat.rename_categories(labels).astype("object")
+
+
+def _format_quantile_label(index: int, interval: pd.Interval, total: int, prefix: str) -> str:
+    descriptors_by_total = {
+        2: ["Low", "High"],
+        3: ["Low", "Medium", "High"],
+        4: ["Low", "Medium-Low", "Medium-High", "High"],
+    }
+    descriptors = descriptors_by_total.get(total, [f"Bin {i}" for i in range(1, total + 1)])
+    descriptor = descriptors[index - 1]
+    left = _format_number(float(interval.left))
+    right = _format_number(float(interval.right))
+    return f"{prefix}{index}: {descriptor} ({left}-{right})"
+
+
+def _format_number(value: float) -> str:
+    return f"{value:.2f}".rstrip("0").rstrip(".")
 
 
 def summarize_error_types(df: pd.DataFrame) -> pd.DataFrame:
     """Return counts and percentages for TP/TN/FP/FN."""
     counts = df["error_type"].value_counts().reindex(ERROR_TYPE_ORDER, fill_value=0)
     summary = counts.rename_axis("error_type").reset_index(name="count")
-    summary["percentage"] = (summary["count"] / len(df) * 100).round(2)
+    total = len(df)
+    summary["percentage"] = (summary["count"] / total * 100).round(2) if total else 0.0
     return summary
 
 
@@ -124,6 +192,11 @@ def compute_overall_error_summary(df: pd.DataFrame) -> dict[str, float | int]:
     errors = fp + fn
     actual_churners = int((df["actual_churn"] == 1).sum())
     actual_non_churners = int((df["actual_churn"] == 0).sum())
+
+    fp_mask = df["error_type"].eq("FP")
+    fn_mask = df["error_type"].eq("FN")
+    error_mask = df["is_error"]
+
     return {
         "total_test_records": total,
         "total_errors": errors,
@@ -132,13 +205,20 @@ def compute_overall_error_summary(df: pd.DataFrame) -> dict[str, float | int]:
         "false_negatives": fn,
         "false_negative_rate_among_actual_churners": round(fn / actual_churners, 4) if actual_churners else 0.0,
         "false_positive_rate_among_actual_non_churners": round(fp / actual_non_churners, 4) if actual_non_churners else 0.0,
-        "average_probability_for_errors": round(float(df.loc[df["is_error"], "churn_probability"].mean()), 4)
-        if errors
-        else 0.0,
-        "average_confidence_for_errors": round(float(df.loc[df["is_error"], "prediction_confidence"].mean()), 4)
-        if errors
-        else 0.0,
+        "average_probability_for_errors": _safe_mean(df.loc[error_mask, "churn_probability"]),
+        "average_probability_for_false_positives": _safe_mean(df.loc[fp_mask, "churn_probability"]),
+        "average_probability_for_false_negatives": _safe_mean(df.loc[fn_mask, "churn_probability"]),
+        "average_confidence_for_errors": _safe_mean(df.loc[error_mask, "prediction_confidence"]),
+        "average_confidence_for_false_positives": _safe_mean(df.loc[fp_mask, "prediction_confidence"]),
+        "average_confidence_for_false_negatives": _safe_mean(df.loc[fn_mask, "prediction_confidence"]),
+        "high_confidence_threshold": HIGH_CONFIDENCE_THRESHOLD,
+        "minimum_segment_records": MIN_SEGMENT_RECORDS,
     }
+
+
+def _safe_mean(series: pd.Series) -> float:
+    value = pd.to_numeric(series, errors="coerce").mean()
+    return round(float(value), 4) if pd.notna(value) else 0.0
 
 
 def error_by_group(df: pd.DataFrame, group_col: str) -> pd.DataFrame:
@@ -154,6 +234,7 @@ def error_by_group(df: pd.DataFrame, group_col: str) -> pd.DataFrame:
             predicted_churners=("predicted_churn", "sum"),
             errors=("is_error", "sum"),
             avg_churn_probability=("churn_probability", "mean"),
+            avg_prediction_confidence=("prediction_confidence", "mean"),
         )
         .reset_index()
     )
@@ -165,22 +246,28 @@ def error_by_group(df: pd.DataFrame, group_col: str) -> pd.DataFrame:
     error_counts = error_counts[ERROR_TYPE_ORDER].reset_index()
 
     result = grouped.merge(error_counts, on=group_col, how="left")
+    result["actual_non_churners"] = result["records"] - result["actual_churners"]
     result["error_rate"] = result["errors"] / result["records"]
     result["false_negative_rate"] = result.apply(
-        lambda r: r["FN"] / r["actual_churners"] if r["actual_churners"] else 0.0, axis=1
-    )
-    result["false_positive_rate"] = result.apply(
-        lambda r: r["FP"] / (r["records"] - r["actual_churners"])
-        if (r["records"] - r["actual_churners"])
-        else 0.0,
+        lambda r: r["FN"] / r["actual_churners"] if r["actual_churners"] else 0.0,
         axis=1,
     )
+    result["false_positive_rate"] = result.apply(
+        lambda r: r["FP"] / r["actual_non_churners"] if r["actual_non_churners"] else 0.0,
+        axis=1,
+    )
+    result["small_segment_flag"] = result["records"] < MIN_SEGMENT_RECORDS
+
     numeric_cols = result.select_dtypes(include="number").columns
     result[numeric_cols] = result[numeric_cols].round(4)
     return result.sort_values(["error_rate", "records"], ascending=[False, False])
 
 
-def get_high_confidence_errors(df: pd.DataFrame, threshold: float = 0.70, top_n: int | None = None) -> pd.DataFrame:
+def get_high_confidence_errors(
+    df: pd.DataFrame,
+    threshold: float = HIGH_CONFIDENCE_THRESHOLD,
+    top_n: int | None = None,
+) -> pd.DataFrame:
     """Return wrong predictions made with high model confidence."""
     errors = df[(df["is_error"]) & (df["prediction_confidence"] >= threshold)].copy()
     errors = errors.sort_values("prediction_confidence", ascending=False)
@@ -196,9 +283,12 @@ def save_error_outputs(df: pd.DataFrame, group_columns: Iterable[str]) -> dict[s
 
     summary = compute_overall_error_summary(df)
     summary["error_type_breakdown"] = summarize_error_types(df).to_dict(orient="records")
-    ERROR_SUMMARY_PATH.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    ERROR_SUMMARY_PATH.write_text(
+        json.dumps(summary, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
 
-    high_confidence = get_high_confidence_errors(df, threshold=0.70)
+    high_confidence = get_high_confidence_errors(df, threshold=HIGH_CONFIDENCE_THRESHOLD)
     high_confidence.to_csv(HIGH_CONFIDENCE_ERRORS_PATH, index=False)
 
     generated = {
@@ -222,90 +312,122 @@ def generate_error_figures(df: pd.DataFrame) -> list[Path]:
     sns.set_theme(style="whitegrid", context="notebook")
     generated: list[Path] = []
 
-    # 1. Error type distribution.
+    # 1. Prediction outcome distribution.
     path = FIGURES_DIR / "error_type_distribution.png"
     error_summary = summarize_error_types(df)
-    plt.figure(figsize=(7, 4.5))
-    ax = sns.barplot(data=error_summary, x="error_type", y="count", order=ERROR_TYPE_ORDER)
+    fig, ax = plt.subplots(figsize=(7, 4.5))
+    sns.barplot(data=error_summary, x="error_type", y="count", order=ERROR_TYPE_ORDER, ax=ax)
     ax.set_title("Prediction Outcome Distribution")
     ax.set_xlabel("Outcome Type")
     ax.set_ylabel("Number of Records")
     for container in ax.containers:
         ax.bar_label(container, fmt="%.0f", padding=3)
-    plt.tight_layout()
-    plt.savefig(path, dpi=180)
-    plt.close()
+    fig.tight_layout()
+    fig.savefig(path, dpi=180, bbox_inches="tight")
+    plt.close(fig)
     generated.append(path)
 
-    # 2. Probability distribution by error type.
+    # 2. Probability distribution by outcome type.
     path = FIGURES_DIR / "probability_distribution_by_error_type.png"
-    plt.figure(figsize=(9, 5))
-    sns.histplot(data=df, x="churn_probability", hue="error_type", bins=25, multiple="stack")
-    plt.title("Churn Probability Distribution by Prediction Outcome")
-    plt.xlabel("Predicted Churn Probability")
-    plt.ylabel("Records")
-    plt.tight_layout()
-    plt.savefig(path, dpi=180)
-    plt.close()
+    fig, ax = plt.subplots(figsize=(9, 5))
+    sns.histplot(
+        data=df,
+        x="churn_probability",
+        hue="error_type",
+        bins=25,
+        multiple="stack",
+        ax=ax,
+    )
+    ax.set_title("Churn Probability Distribution by Prediction Outcome")
+    ax.set_xlabel("Predicted Churn Probability")
+    ax.set_ylabel("Records")
+    fig.tight_layout()
+    fig.savefig(path, dpi=180, bbox_inches="tight")
+    plt.close(fig)
     generated.append(path)
 
     # 3. Error rate by Contract.
     if "Contract" in df.columns:
         path = FIGURES_DIR / "error_rate_by_contract.png"
         group_df = error_by_group(df, "Contract")
-        plt.figure(figsize=(8, 4.5))
-        ax = sns.barplot(data=group_df, x="Contract", y="error_rate")
+        fig, ax = plt.subplots(figsize=(8, 4.5))
+        sns.barplot(data=group_df, x="Contract", y="error_rate", ax=ax)
         ax.set_title("Error Rate by Contract Type")
         ax.set_xlabel("Contract")
         ax.set_ylabel("Error Rate")
         ax.set_ylim(0, max(0.01, group_df["error_rate"].max() * 1.2))
-        plt.xticks(rotation=20, ha="right")
-        plt.tight_layout()
-        plt.savefig(path, dpi=180)
-        plt.close()
+        ax.tick_params(axis="x", rotation=20)
+        fig.tight_layout()
+        fig.savefig(path, dpi=180, bbox_inches="tight")
+        plt.close(fig)
         generated.append(path)
 
     # 4. False negative rate by Contract.
     if "Contract" in df.columns:
         path = FIGURES_DIR / "false_negative_rate_by_contract.png"
         group_df = error_by_group(df, "Contract")
-        plt.figure(figsize=(8, 4.5))
-        ax = sns.barplot(data=group_df, x="Contract", y="false_negative_rate")
+        fig, ax = plt.subplots(figsize=(8, 4.5))
+        sns.barplot(data=group_df, x="Contract", y="false_negative_rate", ax=ax)
         ax.set_title("False Negative Rate by Contract Type")
         ax.set_xlabel("Contract")
         ax.set_ylabel("False Negative Rate")
         ax.set_ylim(0, max(0.01, group_df["false_negative_rate"].max() * 1.2))
-        plt.xticks(rotation=20, ha="right")
-        plt.tight_layout()
-        plt.savefig(path, dpi=180)
-        plt.close()
+        ax.tick_params(axis="x", rotation=20)
+        fig.tight_layout()
+        fig.savefig(path, dpi=180, bbox_inches="tight")
+        plt.close(fig)
         generated.append(path)
 
     # 5. Error rate by tenure group.
     if "tenure_group" in df.columns:
         path = FIGURES_DIR / "error_rate_by_tenure_group.png"
         group_df = error_by_group(df, "tenure_group")
-        # preserve natural order when possible
-        order = ["0-12", "13-24", "25-48", "49-72"]
-        plt.figure(figsize=(8, 4.5))
-        ax = sns.barplot(data=group_df, x="tenure_group", y="error_rate", order=[o for o in order if o in set(group_df["tenure_group"])])
+        order = [label for label in TENURE_GROUP_ORDER if label in set(group_df["tenure_group"])]
+        fig, ax = plt.subplots(figsize=(8, 4.5))
+        sns.barplot(data=group_df, x="tenure_group", y="error_rate", order=order, ax=ax)
         ax.set_title("Error Rate by Tenure Group")
         ax.set_xlabel("Tenure Group (months)")
         ax.set_ylabel("Error Rate")
         ax.set_ylim(0, max(0.01, group_df["error_rate"].max() * 1.2))
-        plt.tight_layout()
-        plt.savefig(path, dpi=180)
-        plt.close()
+        fig.tight_layout()
+        fig.savefig(path, dpi=180, bbox_inches="tight")
+        plt.close(fig)
+        generated.append(path)
+
+    # 6. High-confidence error distribution.
+    high_confidence = get_high_confidence_errors(df, threshold=HIGH_CONFIDENCE_THRESHOLD)
+    if not high_confidence.empty:
+        path = FIGURES_DIR / "high_confidence_error_distribution.png"
+        high_confidence_summary = (
+            high_confidence["error_type"]
+            .value_counts()
+            .reindex(["FP", "FN"], fill_value=0)
+            .rename_axis("error_type")
+            .reset_index(name="count")
+        )
+        fig, ax = plt.subplots(figsize=(6, 4))
+        sns.barplot(data=high_confidence_summary, x="error_type", y="count", order=["FP", "FN"], ax=ax)
+        ax.set_title(f"High-Confidence Errors (confidence >= {HIGH_CONFIDENCE_THRESHOLD:.2f})")
+        ax.set_xlabel("Error Type")
+        ax.set_ylabel("Number of Records")
+        for container in ax.containers:
+            ax.bar_label(container, fmt="%.0f", padding=3)
+        fig.tight_layout()
+        fig.savefig(path, dpi=180, bbox_inches="tight")
+        plt.close(fig)
         generated.append(path)
 
     return generated
 
 
 def _safe_filename(value: str) -> str:
-    return "".join(ch.lower() if ch.isalnum() else "_" for ch in value).strip("_")
+    snake_case = re.sub(r"(?<!^)(?=[A-Z])", "_", value).lower()
+    return "".join(ch if ch.isalnum() else "_" for ch in snake_case).strip("_")
 
 
-def run_error_analysis(predictions_path: Path = PREDICTIONS_PATH) -> tuple[pd.DataFrame, dict[str, Path], list[Path]]:
+def run_error_analysis(
+    predictions_path: Path = PREDICTIONS_PATH,
+) -> tuple[pd.DataFrame, dict[str, Path], list[Path]]:
     """Run the complete error-analysis pipeline."""
     predictions = load_predictions(predictions_path)
     enriched = add_error_features(predictions)

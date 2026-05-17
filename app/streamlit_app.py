@@ -22,7 +22,9 @@ if str(PROJECT_ROOT) not in sys.path:
 
 import pandas as pd
 import streamlit as st
+from pydantic import ValidationError
 
+from api.schemas import CustomerInput
 from src.config import FIGURES_DIR, MODELS_DIR, OUTPUTS_DIR
 from src.predict import load_best_model, predict_one
 from src.ui_helpers import build_customer_payload, get_retention_recommendation
@@ -79,60 +81,153 @@ def show_project_status(metadata: dict[str, Any]) -> None:
 
 
 def render_prediction_form() -> None:
-    """Render the customer input form and prediction result."""
+    """Render the customer input widgets and prediction result.
+
+    The widgets are intentionally rendered outside ``st.form`` so dependent
+    choices can update immediately when a user changes Phone Service or
+    Internet Service. A Streamlit form delays reruns until submit, which makes
+    dynamic option filtering feel broken.
+    """
     st.subheader("Predict customer churn risk")
     st.write(
         "Enter a customer's profile. The app will load the trained `best_model.joblib` "
         "pipeline and return a churn probability plus a simple risk level."
     )
+    st.caption(
+        "The available choices update automatically. For example, a customer with no "
+        "phone service cannot select multiple phone lines, and a customer with no "
+        "internet service cannot select internet add-ons."
+    )
 
-    with st.form("customer_prediction_form"):
-        col_a, col_b, col_c = st.columns(3)
-        with col_a:
-            customer_id = st.text_input("Customer ID", value="sample-ui-001")
-            gender = st.selectbox("Gender", ["Female", "Male"])
-            senior_citizen = st.selectbox("Senior Citizen", [0, 1], help="0 = No, 1 = Yes")
-            partner = st.selectbox("Partner", YES_NO)
-            dependents = st.selectbox("Dependents", YES_NO_REVERSED)
-            tenure = st.slider("Tenure (months)", min_value=0, max_value=72, value=12)
+    col_a, col_b, col_c = st.columns(3)
 
-        with col_b:
-            phone_service = st.selectbox("Phone Service", YES_NO)
-            multiple_lines = st.selectbox("Multiple Lines", NO_YES_NO_PHONE)
-            internet_service = st.selectbox("Internet Service", ["DSL", "Fiber optic", "No"], index=1)
-            online_security = st.selectbox("Online Security", NO_YES_NO_INTERNET)
-            online_backup = st.selectbox("Online Backup", NO_YES_NO_INTERNET, index=1)
-            device_protection = st.selectbox("Device Protection", NO_YES_NO_INTERNET)
+    with col_a:
+        customer_id = st.text_input("Customer ID", value="sample-ui-001")
+        gender = st.selectbox("Gender", ["Female", "Male"])
+        senior_citizen = st.selectbox("Senior Citizen", [0, 1], help="0 = No, 1 = Yes")
+        partner = st.selectbox("Partner", YES_NO)
+        dependents = st.selectbox("Dependents", YES_NO_REVERSED)
+        tenure = st.slider("Tenure (months)", min_value=0, max_value=72, value=12)
 
-        with col_c:
-            tech_support = st.selectbox("Tech Support", NO_YES_NO_INTERNET)
-            streaming_tv = st.selectbox("Streaming TV", NO_YES_NO_INTERNET, index=1)
-            streaming_movies = st.selectbox("Streaming Movies", NO_YES_NO_INTERNET, index=1)
-            contract = st.selectbox("Contract", ["Month-to-month", "One year", "Two year"])
-            paperless_billing = st.selectbox("Paperless Billing", YES_NO)
-            payment_method = st.selectbox(
-                "Payment Method",
-                [
-                    "Electronic check",
-                    "Mailed check",
-                    "Bank transfer (automatic)",
-                    "Credit card (automatic)",
-                ],
-            )
+    with col_b:
+        phone_service = st.selectbox("Phone Service", YES_NO)
 
-        charge_a, charge_b = st.columns(2)
-        with charge_a:
-            monthly_charges = st.number_input("Monthly Charges", min_value=0.0, value=85.50, step=1.0)
-        with charge_b:
-            auto_total = tenure * monthly_charges
+        multiple_line_options = ["No phone service"] if phone_service == "No" else ["No", "Yes"]
+        multiple_lines = st.selectbox(
+            "Multiple Lines",
+            multiple_line_options,
+            disabled=len(multiple_line_options) == 1,
+            help=(
+                "Fixed to 'No phone service' because Phone Service is 'No'."
+                if phone_service == "No"
+                else "Available because Phone Service is 'Yes'."
+            ),
+        )
+
+        internet_options = ["DSL", "Fiber optic"] if phone_service == "No" else ["DSL", "Fiber optic", "No"]
+        internet_default_index = 1 if "Fiber optic" in internet_options else 0
+        internet_service = st.selectbox(
+            "Internet Service",
+            internet_options,
+            index=internet_default_index,
+            help=(
+                "At least one core service is required, so 'No' is hidden when Phone Service is 'No'."
+                if phone_service == "No"
+                else "Choose 'No' only when the customer has phone service but no internet service."
+            ),
+        )
+
+        internet_addon_options = ["No internet service"] if internet_service == "No" else ["No", "Yes"]
+        internet_addon_disabled = len(internet_addon_options) == 1
+        addon_help = (
+            "Fixed to 'No internet service' because Internet Service is 'No'."
+            if internet_service == "No"
+            else "Available because the customer has internet service."
+        )
+
+        online_security = st.selectbox(
+            "Online Security",
+            internet_addon_options,
+            disabled=internet_addon_disabled,
+            help=addon_help,
+        )
+        online_backup = st.selectbox(
+            "Online Backup",
+            internet_addon_options,
+            index=min(1, len(internet_addon_options) - 1),
+            disabled=internet_addon_disabled,
+            help=addon_help,
+        )
+        device_protection = st.selectbox(
+            "Device Protection",
+            internet_addon_options,
+            disabled=internet_addon_disabled,
+            help=addon_help,
+        )
+
+    with col_c:
+        tech_support = st.selectbox(
+            "Tech Support",
+            internet_addon_options,
+            disabled=internet_addon_disabled,
+            help=addon_help,
+        )
+        streaming_tv = st.selectbox(
+            "Streaming TV",
+            internet_addon_options,
+            index=min(1, len(internet_addon_options) - 1),
+            disabled=internet_addon_disabled,
+            help=addon_help,
+        )
+        streaming_movies = st.selectbox(
+            "Streaming Movies",
+            internet_addon_options,
+            index=min(1, len(internet_addon_options) - 1),
+            disabled=internet_addon_disabled,
+            help=addon_help,
+        )
+        contract = st.selectbox("Contract", ["Month-to-month", "One year", "Two year"])
+        paperless_billing = st.selectbox("Paperless Billing", YES_NO)
+        payment_method = st.selectbox(
+            "Payment Method",
+            [
+                "Electronic check",
+                "Mailed check",
+                "Bank transfer (automatic)",
+                "Credit card (automatic)",
+            ],
+        )
+
+    charge_a, charge_b = st.columns(2)
+    with charge_a:
+        monthly_charges = st.number_input(
+            "Monthly Charges",
+            min_value=0.01,
+            value=85.50,
+            step=1.0,
+            help="Monthly charges must be greater than zero for an active customer profile.",
+        )
+
+    with charge_b:
+        auto_total = tenure * monthly_charges
+        if tenure == 0:
+            total_charges = 0.0
+            st.info("Total Charges is fixed at 0.00 when Tenure is 0 months.")
+        else:
             use_auto_total = st.checkbox("Estimate Total Charges automatically", value=True)
             total_charges = None
             if not use_auto_total:
-                total_charges = st.number_input("Total Charges", min_value=0.0, value=float(auto_total), step=10.0)
+                total_charges = st.number_input(
+                    "Total Charges",
+                    min_value=0.01,
+                    value=float(max(auto_total, 0.01)),
+                    step=10.0,
+                    help="For customers with tenure greater than 0, Total Charges must be greater than 0.",
+                )
             else:
                 st.info(f"Estimated Total Charges: {auto_total:,.2f}")
 
-        submitted = st.form_submit_button("Predict Churn")
+    submitted = st.button("Predict Churn", type="primary")
 
     if not submitted:
         return
@@ -164,7 +259,18 @@ def render_prediction_form() -> None:
         total_charges=total_charges,
     )
 
-    features = {key: value for key, value in payload.items() if key != "customerID"}
+    try:
+        validated_payload = CustomerInput.model_validate(payload)
+    except ValidationError as exc:
+        st.error("Invalid customer profile. Please fix the inconsistent inputs before prediction.")
+        with st.expander("Validation details"):
+            st.json(exc.errors())
+        with st.expander("Submitted payload"):
+            st.json(payload)
+        st.stop()
+
+    features = validated_payload.model_dump(exclude={"customerID"})
+
     try:
         model = cached_model()
         result = predict_one(features, model=model)
@@ -187,8 +293,8 @@ def render_prediction_form() -> None:
     st.progress(min(max(probability, 0.0), 1.0))
     st.write("**Recommended action:**", get_retention_recommendation(probability))
 
-    with st.expander("Show request payload"):
-        st.json(payload)
+    with st.expander("Show validated request payload"):
+        st.json(validated_payload.model_dump())
 
 
 def render_model_performance(metadata: dict[str, Any]) -> None:

@@ -54,8 +54,27 @@ def select_best_model(metrics_df: pd.DataFrame) -> str:
     Secondary metric: Recall.
     Tie-breaker: ROC-AUC.
     """
+    required_cols  = {"model", "f1", "recall", "roc_auc"}
+    missing = required_cols  - set(metrics_df.columns)
+
+    if metrics_df.empty:
+        raise ValueError("metrics_df is empty. No models were evaluated.")
+    
+    if missing:
+        raise ValueError(f"Missing required metric columns: {sorted(missing)}")
+    
     ranked = metrics_df.sort_values(["f1", "recall", "roc_auc"], ascending=False).reset_index(drop=True)
     return str(ranked.loc[0, "model"])
+
+
+def classify_prediction_error(actual: int, predicted: int) -> str:
+    if actual == 1 and predicted == 1:
+        return "TP"
+    if actual == 0 and predicted == 0:
+        return "TN"
+    if actual == 0 and predicted == 1:
+        return "FP"
+    return "FN"
 
 
 def run_training(raw_data_path: Path = RAW_DATA_PATH) -> tuple[pd.DataFrame, str]:
@@ -113,13 +132,10 @@ def run_training(raw_data_path: Path = RAW_DATA_PATH) -> tuple[pd.DataFrame, str
     predictions_df["actual_churn"] = y_test.values
     predictions_df["predicted_churn"] = best_pred.values
     predictions_df["churn_probability"] = best_prob.values
-    predictions_df["error_type"] = predictions_df.apply(
-        lambda r: "TP" if r["actual_churn"] == 1 and r["predicted_churn"] == 1 else
-        "TN" if r["actual_churn"] == 0 and r["predicted_churn"] == 0 else
-        "FP" if r["actual_churn"] == 0 and r["predicted_churn"] == 1 else
-        "FN",
-        axis=1,
-    )
+    predictions_df["error_type"] = [
+        classify_prediction_error(actual, predicted)
+        for actual, predicted in zip(predictions_df["actual_churn"], predictions_df["predicted_churn"])
+    ]
 
     metrics_df.to_csv(OUTPUTS_DIR / "metrics_summary.csv", index=False)
     predictions_df.to_csv(OUTPUTS_DIR / "predictions_test.csv", index=False)

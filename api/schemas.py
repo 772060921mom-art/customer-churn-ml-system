@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 YesNo = Literal["Yes", "No"]
 
@@ -41,8 +41,111 @@ class CustomerInput(BaseModel):
         "Bank transfer (automatic)",
         "Credit card (automatic)",
     ]
-    MonthlyCharges: float = Field(ge=0)
-    TotalCharges: float | None = Field(default=None, ge=0, description="Can be null for very new customers.")
+    MonthlyCharges: float = Field(gt=0, description="Monthly recurring charge. Must be positive for an active account.")
+    TotalCharges: float | None = Field(default=None, ge=0, description="Can be null only for brand-new customers with tenure = 0.")
+
+    @field_validator("customerID")
+    @classmethod
+    def normalize_customer_id(cls, value: str | None) -> str | None:
+        """Strip optional customer identifiers and treat blank IDs as missing."""
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
+
+    @field_validator("SeniorCitizen", mode="before")
+    @classmethod
+    def reject_boolean_senior_citizen(cls, value):
+        """Reject true/false values; the original dataset uses explicit 0/1 coding."""
+        if isinstance(value, bool):
+            raise ValueError("SeniorCitizen must be encoded as 0 or 1, not true/false.")
+        return value
+
+    @model_validator(mode="after")
+    def validate_service_consistency(self) -> "CustomerInput":
+        """Validate logical consistency between service-related fields.
+
+        These checks protect the model from impossible customer profiles such as
+        a customer with no phone service but multiple active phone lines, or a
+        customer with no internet service but active internet add-ons.
+        """
+        if self.PhoneService == "No" and self.MultipleLines != "No phone service":
+            raise ValueError(
+                "MultipleLines must be 'No phone service' when PhoneService is 'No'."
+            )
+
+        if self.PhoneService == "Yes" and self.MultipleLines == "No phone service":
+            raise ValueError(
+                "MultipleLines cannot be 'No phone service' when PhoneService is 'Yes'."
+            )
+
+        internet_dependent_fields = (
+            "OnlineSecurity",
+            "OnlineBackup",
+            "DeviceProtection",
+            "TechSupport",
+            "StreamingTV",
+            "StreamingMovies",
+        )
+
+        if self.InternetService == "No":
+            invalid_fields = [
+                field_name
+                for field_name in internet_dependent_fields
+                if getattr(self, field_name) != "No internet service"
+            ]
+            if invalid_fields:
+                raise ValueError(
+                    "When InternetService is 'No', the following fields must be "
+                    f"'No internet service': {invalid_fields}."
+                )
+
+        if self.InternetService != "No":
+            invalid_fields = [
+                field_name
+                for field_name in internet_dependent_fields
+                if getattr(self, field_name) == "No internet service"
+            ]
+            if invalid_fields:
+                raise ValueError(
+                    "When InternetService is 'DSL' or 'Fiber optic', the following fields "
+                    f"cannot be 'No internet service': {invalid_fields}."
+                )
+
+        if self.PhoneService == "No" and self.InternetService == "No":
+            raise ValueError(
+                "At least one active core service is required: PhoneService must be 'Yes' "
+                "or InternetService must be 'DSL'/'Fiber optic'."
+            )
+
+        return self
+
+    @model_validator(mode="after")
+    def validate_charge_consistency(self) -> "CustomerInput":
+        """Validate logical consistency between tenure and total charges.
+
+        The Telco churn dataset represents very new customers with tenure = 0
+        and missing/zero TotalCharges. For customers with positive tenure, a
+        non-null positive TotalCharges value is expected.
+        """
+        if self.tenure == 0:
+            if self.TotalCharges not in (None, 0):
+                raise ValueError(
+                    "TotalCharges must be null or 0 when tenure is 0."
+                )
+            return self
+
+        if self.TotalCharges is None:
+            raise ValueError(
+                "TotalCharges cannot be null when tenure is greater than 0."
+            )
+
+        if self.TotalCharges <= 0:
+            raise ValueError(
+                "TotalCharges must be greater than 0 when tenure is greater than 0."
+            )
+
+        return self
 
 
 class PredictionResponse(BaseModel):

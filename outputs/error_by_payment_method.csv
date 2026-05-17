@@ -1,0 +1,5 @@
+PaymentMethod,records,actual_churners,predicted_churners,errors,avg_churn_probability,avg_prediction_confidence,TP,TN,FP,FN,actual_non_churners,error_rate,false_negative_rate,false_positive_rate,small_segment_flag
+Electronic check,474,206,346,178,0.6406,0.7515,187,109,159,19,268,0.3755,0.0922,0.5933,False
+Mailed check,326,60,90,78,0.3362,0.7628,36,212,54,24,266,0.2393,0.4,0.203,False
+Credit card (automatic),309,51,78,63,0.2872,0.8087,33,213,45,18,258,0.2039,0.3529,0.1744,False
+Bank transfer (automatic),300,57,67,50,0.2796,0.8096,37,213,30,20,243,0.1667,0.3509,0.1235,False

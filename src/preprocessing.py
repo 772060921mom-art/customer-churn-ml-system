@@ -8,7 +8,7 @@ API prediction, and future interfaces.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable, Optional
+from typing import  Optional
 
 import numpy as np
 import pandas as pd
@@ -43,7 +43,8 @@ def _strip_object_columns(df: pd.DataFrame) -> pd.DataFrame:
         if pd.api.types.is_object_dtype(cleaned[col]) or pd.api.types.is_string_dtype(cleaned[col])
     ]
     for col in text_cols:
-        cleaned[col] = cleaned[col].astype(str).str.strip()
+        cleaned[col] = cleaned[col].map(lambda x: x.strip() if isinstance(x, str) else x)
+        cleaned[col] = cleaned[col].replace("", np.nan)
     return cleaned
 
 
@@ -73,10 +74,11 @@ def clean_telco_data(df: pd.DataFrame) -> pd.DataFrame:
         cleaned["SeniorCitizen"] = pd.to_numeric(cleaned["SeniorCitizen"], errors="coerce")
 
     if TARGET_COL in cleaned.columns:
-        cleaned[TARGET_COL] = cleaned[TARGET_COL].replace(
-            {"yes": POSITIVE_LABEL, "YES": POSITIVE_LABEL, "no": NEGATIVE_LABEL, "NO": NEGATIVE_LABEL}
-        )
-
+        cleaned[TARGET_COL] = cleaned[TARGET_COL].astype("string").str.strip().str.lower()
+        cleaned[TARGET_COL] = cleaned[TARGET_COL].map({
+            "yes": POSITIVE_LABEL,
+            "no": NEGATIVE_LABEL,
+         }).fillna(cleaned[TARGET_COL])
     cleaned = cleaned.drop_duplicates().reset_index(drop=True)
     return cleaned
 

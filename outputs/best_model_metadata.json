@@ -1,12 +1,12 @@
 {
-  "project": "Customer Churn Prediction \u2014 End-to-End ML System",
+  "project": "Customer Churn Prediction — End-to-End ML System",
   "model_version": "1.0.0",
   "best_model": "logistic_regression",
   "selection_rule": "Highest F1-score, then highest Recall, then highest ROC-AUC.",
   "target": "Churn encoded as 1 for Yes and 0 for No.",
   "test_size": 0.2,
   "random_state": 42,
-  "trained_at_utc": "2026-05-13T10:57:27.023932+00:00",
+  "trained_at_utc": "2026-05-16T23:10:04.319042+00:00",
   "metrics": {
     "accuracy": 0.7381121362668559,
     "precision": 0.504302925989673,
